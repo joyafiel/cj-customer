@@ -671,7 +671,7 @@ function renderRegister(){
     //
     //    ⚠️ 同一個形狀的 bug 在 renderProfile 已經修過（那裡叫 typed），
     //       但當時只改了一邊 —— 兩個表單是同一套寫法，應該一起看。
-    const typed = { sid:v('rSid'), name:v('rName'), phone:v('rPhone'), store:v('rStore') };
+    const typed = { sid:cleanSid(v('rSid')), name:v('rName'), phone:v('rPhone'), store:v('rStore') };
     loading();
     try{
       const r = await callGAS('customerRegister', { payload:{
@@ -683,7 +683,7 @@ function renderRegister(){
       // 🔴 建檔表單四格都填了，照理說不會缺。會缺就代表那四格根本沒寫進 Members
       //    （10/13–10/14 就是這個狀況），那就當場讓他再存一次，不要靜靜放過去。
       if(r.needProfile && r.needProfile.need){ renderProfile(r.orders || [], r.needProfile, 'old'); return; }
-      renderOrders(r.orders || []);
+      renderReport(typed, 'new', r.orders || []);
     }catch(e){ renderError(((e && e.message) || String(e)) + '　[' + STAGE + ']'); }
   };
 }
@@ -859,7 +859,7 @@ function renderProfile(orders, pre, mode){
       renderMsg('⚠️','還有欄位沒填','社群暱稱、姓名、電話都要填喔'); return;
     }
     // 畫面等一下會被換掉，先把他打的東西留著，重試才不用重打
-    const typed = { sid:v('pSid'), name:v('pName'), phone:v('pPhone'), store:v('pStore') };
+    const typed = { sid:cleanSid(v('pSid')), name:v('pName'), phone:v('pPhone'), store:v('pStore') };
     loading();
     let r = null, thrown = '';
     try{
@@ -886,7 +886,7 @@ function renderProfile(orders, pre, mode){
       document.getElementById('eHelp').onclick  = ()=> askHelp();
       return;
     }
-    renderOrders(orders || []);
+    renderReport(typed, isOld ? 'update' : 'verified', orders || []);
   };
 }
 
@@ -924,6 +924,40 @@ async function askHelp(){
 
   const b = document.getElementById('hGo');
   if(b) b.onclick = ()=> openHelper();
+}
+
+/* 社群ID：客人常會自己多打「ID:」→ 系統再包一層就變成 (ID:ID:hmom)，查單對不到 */
+function cleanSid(s){ return String(s||'').trim().replace(/^\(?\s*ID\s*[:：]\s*/i,'').replace(/\)\s*$/,'').trim(); }
+
+/* ⑥ 回報給小幫手 —— 第一次綁定／填完資料後，請客人把資料傳到官方 LINE
+ *    （跟快閃賣場「傳到官方 LINE」同一招：開聊天室、文字已經打好，客人按送出）
+ *    用意：小幫手在 LINE OA 就看得到誰綁好了、社群 ID 是什麼，不用另外問。
+ *    🔴 不用推播 → 不吃每月 200 則的額度。
+ */
+function renderReport(t, kind, orders){
+  t = t || {};
+  const title = kind === 'new' ? '【新朋友建檔完成】' : kind === 'update' ? '【查單資料已更新】' : '【查單綁定完成】';
+  const lines = [title, '社群ID：' + (t.sid || '')];
+  if(t.name)  lines.push('收件人：' + t.name);
+  if(t.phone) lines.push('電話：' + t.phone);
+  if(t.store) lines.push('門市：' + t.store);
+  const text = lines.join('\n');
+  const hasOA = OA_ID && OA_ID.indexOf('PASTE') !== 0;
+  app.innerHTML = bCard(
+      '<p class="center" style="font-size:34px;margin:6px 0">🎉</p>'
+    + '<p class="center" style="font-weight:800;margin:0 0 6px">完成了！最後一步</p>'
+    + '<p class="muted center" style="font-size:12.5px;line-height:1.9;margin:0 0 14px">'
+    +   '按下面的按鈕，把資料傳給小幫手，<br>她就知道是你了 🙌（文字已經幫你打好，按送出就好）</p>'
+    + '<div style="white-space:pre-wrap;background:#f7f4f0;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.8;margin:0 0 14px">' + esc(text) + '</div>'
+    + (hasOA ? '<button class="btn block" id="rpSend">📨 傳給小幫手</button>' : '')
+    + '<button class="btn ghost block" id="rpSkip" style="margin-top:9px">先看我的訂單</button>'
+  );
+  const send = document.getElementById('rpSend');
+  if(send) send.onclick = ()=>{
+    const url = 'https://line.me/R/oaMessage/' + encodeURIComponent(OA_ID.trim()) + '/?' + encodeURIComponent(text);
+    try{ liff.openWindow({ url:url, external:false }); }catch(e){ location.href = url; }
+  };
+  document.getElementById('rpSkip').onclick = ()=> renderOrders(orders || []);
 }
 
 /* 開啟官方帳號聊天室，讓客人直接找小幫手 */
