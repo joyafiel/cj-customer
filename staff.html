@@ -164,6 +164,8 @@ let TAB = 'todo', Q = '', PICKED = null, DETAIL = null, ONLY_GHOST = false;
 let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
 // 一鍵改備貨中：{ key, name, to, busy, err, items, sel:{id:1}, noId, already, done }
 let MP = null;
+// 待收款「已追」：{ key:{date,note,who} }，跟 ERP 催收中心共用（試算表 _催收追蹤）。null＝還沒載
+let CHASE = null, CHASE_BUSY = '';
 
 /* 記帳分頁。FUND 是伺服器回來的 { total, count, rows, cats, sheetName }。
    🔴 類別清單**不在這裡寫第二份** —— 跟 cj_資金往來.gs 拿，全系統只有一個定義。 */
@@ -500,18 +502,46 @@ function custDetail(){
     + '<button class="btn" id="cp">📋 複製對帳單</button>';
 }
 
+function chaseDays(d){ const t = new Date(String(d||'').replace(/-/g,'/')); return isNaN(t) ? null : Math.floor((Date.now() - t.getTime()) / 86400000); }
+function chased(key){ const m = CHASE && CHASE[key]; if(!m || !m.date) return false; const d = chaseDays(m.date); return d != null && d < 7; }
+async function loadChase(){
+  try{ const r = await callGAS('chaseApi', { op:'get' }); CHASE = r.marks || {}; }
+  catch(e){ CHASE = {}; }
+  if(TAB === 'pay') draw();
+}
+async function toggleChase(key){
+  const on = !chased(key);
+  CHASE_BUSY = key; draw();
+  let err = '';
+  try{
+    const r = await callGAS('chaseApi', { op:'set', cust:key, on });
+    if(r.mark) CHASE[r.key] = r.mark; else delete CHASE[r.key];
+  }catch(e){ err = '已追存檔失敗：' + ((e && e.message) || e); }
+  CHASE_BUSY = ''; draw();
+  if(err){ const m = $('main'); if(m) m.insertAdjacentHTML('afterbegin', '<div class="warn">' + esc(err) + '</div>'); }
+}
+
 function payView(){
-  const rows = (DATA.customers || []).filter(c => c.gap > 0);
-  const owe = rows.reduce((s,c)=>s+c.gap,0);
-  if(!rows.length) return '<div class="empty">✅ 沒有人欠訂金</div>';
-  return '<div class="sum">' + rows.length + ' 位未結清・訂金缺口合計 ' + nf(owe) + '</div>'
-    + rows.map(c =>
-        '<div class="row tap" data-c="' + esc(c.key) + '"><div class="fx">'
-        + '<div><div class="n">' + esc(c.name) + '</div>'
+  if(CHASE === null){ CHASE = {}; loadChase(); }
+  const all = (DATA.customers || []).filter(c => c.gap > 0);
+  const owe = all.reduce((s,c)=>s+c.gap,0);
+  if(!all.length) return '<div class="empty">✅ 沒有人欠訂金</div>';
+  const nDone = all.filter(c => chased(c.key)).length;
+  const rows = all.slice().sort((a,b) => chased(a.key) - chased(b.key) || b.gap - a.gap);
+  return '<div class="sum">' + all.length + ' 位未結清・訂金缺口合計 ' + nf(owe)
+    + '<br><span style="font-weight:500">這週已追 ' + nDone + ' 位（跟 ERP 催收中心同一份）・尾款由 7-11 代收不算</span></div>'
+    + rows.map(c => {
+        const m = CHASE && CHASE[c.key], done = chased(c.key), busy = CHASE_BUSY === c.key;
+        return '<div class="row tap" data-c="' + esc(c.key) + '"' + (done ? ' style="opacity:.6"' : '') + '><div class="fx" style="align-items:center">'
+        + '<button data-chase="' + esc(c.key) + '" style="flex:none;width:26px;height:26px;border-radius:8px;font-weight:800;cursor:pointer;'
+        +   (done ? 'background:#4C9A6A;border:2px solid #4C9A6A;color:#fff' : 'background:#fff;border:2px solid var(--line);color:transparent') + (busy ? ';opacity:.4' : '') + '">✓</button>'
+        + '<div style="flex:1;min-width:0"><div class="n">' + esc(c.name) + '</div>'
         + '<div class="m"><span>' + c.orders + ' 張單</span><span>應收 ' + nf(c.due) + '</span>'
-        + '<span>已收 ' + nf(c.paid) + '</span></div></div>'
+        + '<span>已收 ' + nf(c.paid) + '</span>'
+        + (m && m.date ? '<span style="color:' + (done ? '#2E8B45' : '#C8741A') + ';font-weight:700">' + (done ? '✅ 已追 ' : '上次追 ') + esc(String(m.date).slice(5)) + '</span>' : '') + '</div></div>'
         + '<div class="qty" style="color:#C8741A">還缺 ' + nf(c.gap) + '</div>'
-        + '</div></div>').join('');
+        + '</div></div>';
+      }).join('');
 }
 
 /* ── 記帳（資金往來）──────────────────────────────
@@ -778,6 +808,7 @@ function draw(){
     const c = (DATA.packCust || []).filter(x => x.key === el.dataset.mp)[0];
     mpOpen(el.dataset.mp, c ? c.name : el.dataset.mp, el.dataset.to);
   });
+  Array.from(document.querySelectorAll('[data-chase]')).forEach(el => el.onclick = (ev) => { ev.stopPropagation(); if(!CHASE_BUSY) toggleChase(el.dataset.chase); });
   Array.from(document.querySelectorAll('[data-c]')).forEach(el =>
     el.onclick = () => openCustomer(el.dataset.c));
   if($('back')) $('back').onclick = () => { DETAIL = null; draw(); };
