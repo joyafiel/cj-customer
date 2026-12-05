@@ -147,6 +147,8 @@ const nf = (n) => '$' + Number(n || 0).toLocaleString();
 let TOKEN = '';          // LIFF ID Token
 let DATA = null;         // getStaffAll 的結果
 let TAB = 'todo', Q = '', PICKED = null, DETAIL = null, ONLY_GHOST = false;
+// 可包貨：依客人（預設）／依商品；依客人的篩選：全到齊／到貨過半（預設）／全部
+let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
 
 /* 記帳分頁。FUND 是伺服器回來的 { total, count, rows, cats, sheetName }。
    🔴 類別清單**不在這裡寫第二份** —— 跟 cj_資金往來.gs 拿，全系統只有一個定義。 */
@@ -200,7 +202,7 @@ function drawTabs(){
     + '<b>' + (t.n === '' ? '·' : t.n) + '</b>' + t.t + '</button>').join('');
   Array.from(document.querySelectorAll('.tab')).forEach(b =>
     b.onclick = () => {
-      TAB = b.dataset.k; Q=''; PICKED=null; DETAIL=null; ONLY_GHOST=false; FUND_MSG='';
+      TAB = b.dataset.k; Q=''; PICKED=null; DETAIL=null; ONLY_GHOST=false; FUND_MSG=''; OPEN={};
       draw();
       // 記帳的資料是另一張試算表，而且不是每個小幫手都能看 ——
       // 所以開機不抓，點進去才抓。
@@ -243,6 +245,84 @@ function listView(arr, unit){
             : '<span class="chip c-ghost">🔴 沒有客人，先別叫</span>') + '</div></div>'
         + '<div class="qty">' + x.qty + ' ' + unit + '</div>'
         + '</div></div>').join('')
+      : '<div class="empty">沒有符合的商品</div>');
+}
+
+/* ── 可包貨：依客人／依商品（2026/12/05）──────────────
+ *  依客人：到貨率跟 ERP 撿貨單同一個定義（後端 _staffPackDetail_ 算好的）。
+ *          點開看這位客人「未出貨訂單」的每一件，可以包的排前面；還沒到的灰色列在後面。
+ *  依商品：點開看是哪幾位客人在等這個商品、各幾件。
+ */
+const isReady = st => st === '已抵台' || st === '備貨中';
+function packView(){
+  if(!DATA.packCust) return listView(DATA.pack, '件');   // 後端還是舊版 → 退回原本的清單
+  const sw = '<div style="display:flex;gap:6px;margin-bottom:10px">'
+    + [['cust','👤 依客人'],['item','📦 依商品']].map(m =>
+        '<button class="fc sm' + (PACKMODE===m[0]?' on':'') + '" data-pm="' + m[0] + '" style="flex:1">' + m[1] + '</button>').join('')
+    + '</div>';
+  return sw + (PACKMODE === 'cust' ? packCustView() : packItemView());
+}
+
+function packCustView(){
+  const all = DATA.packCust || [];
+  const full = all.filter(c => c.ready >= c.total), half = all.filter(c => c.ready * 2 >= c.total);
+  const base = PACKF === 'full' ? full : PACKF === 'half' ? half : all;
+  const q = Q.trim();
+  const f = base.filter(c => !q || c.name.indexOf(q) !== -1 || c.key.indexOf(q) !== -1)
+    .slice().sort((a,b) => (b.ready>=b.total) - (a.ready>=a.total) || (b.ready/b.total) - (a.ready/a.total) || b.ready - a.ready);
+  const gapOf = {}; (DATA.customers||[]).forEach(c => { gapOf[c.key] = c.gap; });
+  const chips = '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">'
+    + [['full','✅ 全到齊',full.length],['half','📦 到貨過半',half.length],['all','全部',all.length]].map(x =>
+        '<button class="fc sm' + (PACKF===x[0]?' on':'') + '" data-pf="' + x[0] + '">' + x[1] + ' ' + x[2] + '</button>').join('')
+    + '</div>';
+  const nReady = f.reduce((s,c) => s + c.ready, 0);
+  return '<input class="search" id="q" placeholder="搜尋客人…" value="' + esc(Q) + '">' + chips
+    + '<div class="sum">' + f.length + ' 位客人・可包 ' + nReady + ' 件</div>'
+    + (f.length ? f.map(c => {
+        const pct = Math.round(c.ready / c.total * 100), gap = gapOf[c.key] || 0, open = OPEN['c:' + c.key];
+        const readyItems = c.items.filter(i => isReady(i.st)), waitItems = c.items.filter(i => !isReady(i.st));
+        const line = i => '<div class="fx" style="margin-top:5px;font-size:11.5px;align-items:baseline">'
+          + '<span style="flex:1' + (isReady(i.st) ? '' : ';color:#aaa') + '">' + esc(i.n) + (i.s ? '（' + esc(i.s) + '）' : '')
+          + (i.q > 1 ? ' <b>×' + i.q + '</b>' : '') + '</span><span class="chip ' + CHIP(i.st) + '">' + esc(i.st) + '</span></div>';
+        return '<div class="row tap" data-ck="' + esc(c.key) + '"><div class="fx">'
+          + '<div><div class="n">' + esc(c.name) + '</div>'
+          + '<div class="m"><span>可包 <b>' + c.ready + '</b> / ' + c.total + ' 件（' + pct + '%）</span><span>' + c.orders.length + ' 張單</span>'
+          + (gap > 0 ? '<span style="color:#C8741A;font-weight:700">💰 訂金還缺 ' + nf(gap) + '</span>' : '') + '</div>'
+          + '<div style="height:5px;background:var(--line);border-radius:3px;margin-top:6px;overflow:hidden">'
+          +   '<div style="height:100%;width:' + pct + '%;background:' + (pct >= 100 ? '#4C9A6A' : 'var(--brand)') + '"></div></div></div>'
+          + '<div class="qty">' + (pct >= 100 ? '✅' : open ? '▲' : '▼') + '</div></div>'
+          + (open
+              ? '<div style="margin-top:8px;border-top:1px dashed var(--line);padding-top:4px">'
+                + '<div class="m" style="margin-top:4px"><b>✅ 可以包（' + readyItems.reduce((s,i)=>s+i.q,0) + ' 件）</b></div>'
+                + readyItems.map(line).join('')
+                + (waitItems.length ? '<div class="m" style="margin-top:8px"><b>⏳ 還沒到（' + waitItems.reduce((s,i)=>s+i.q,0) + ' 件）</b></div>' + waitItems.map(line).join('') : '')
+                + '<div style="display:flex;gap:6px;margin-top:10px">'
+                + '<button class="btn ghost" style="flex:1;padding:8px" data-cpk="' + esc(c.key) + '">📋 複製包貨清單</button>'
+                + '<button class="btn ghost" style="flex:1;padding:8px" data-oc="' + esc(c.key) + '">看訂單／對帳單</button></div>'
+              + '</div>'
+              : '')
+          + '</div>';
+      }).join('')
+      : '<div class="empty">' + (PACKF === 'full' ? '目前沒有全到齊的客人' : '沒有符合的客人') + '</div>');
+}
+
+function packItemView(){
+  const arr = DATA.pack || [], q = Q.trim();
+  const f = q ? arr.filter(x => (x.name + x.spec + x.sku).indexOf(q) !== -1) : arr;
+  const n = f.reduce((s,x)=>s+x.qty,0);
+  return '<input class="search" id="q" placeholder="搜尋商品或款號…" value="' + esc(Q) + '">'
+    + '<div class="sum">' + (q ? '找到 ' : '共 ') + f.length + ' 種 / ' + n + ' 件　（點商品看是誰訂的）</div>'
+    + (f.length ? f.map(x => {
+        const who = (DATA.packWho || {})[x.key] || [], open = OPEN['i:' + x.key];
+        return '<div class="row tap" data-ik="' + esc(x.key) + '"><div class="fx">'
+          + '<div><div class="n">' + esc(x.name) + (x.spec ? ' (' + esc(x.spec) + ')' : '') + '</div>'
+          + '<div class="m"><span>' + esc(x.sku) + '</span><span>' + who.length + ' 位客人</span></div></div>'
+          + '<div class="qty">' + x.qty + ' 件 ' + (open ? '▲' : '▼') + '</div></div>'
+          + (open ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:4px">'
+              + who.map(w => '<div class="fx" style="margin-top:5px;font-size:11.5px"><span style="flex:1">' + esc(w.name) + '</span><b>×' + w.qty + '</b></div>').join('')
+              + '</div>' : '')
+          + '</div>';
+      }).join('')
       : '<div class="empty">沒有符合的商品</div>');
 }
 
@@ -568,7 +648,7 @@ function draw(){
   $('asof').textContent = '更新於 ' + DATA.asOf;
   $('main').innerHTML =
       TAB === 'todo' ? listView(DATA.todo, '件')
-    : TAB === 'pack' ? listView(DATA.pack, '件')
+    : TAB === 'pack' ? packView()
     : TAB === 'cust' ? (DETAIL ? custDetail() : custList())
     : TAB === 'fund' ? fundView()
     :                  payView();
@@ -581,6 +661,24 @@ function draw(){
     const n2 = $('q'); if(n2){ n2.focus(); try{ n2.setSelectionRange(p,p); }catch(e){} }
   };
   if($('gf')) $('gf').onclick = () => { ONLY_GHOST = !ONLY_GHOST; draw(); };
+  // 可包貨：切換看法、篩選、展開、複製
+  Array.from(document.querySelectorAll('[data-pm]')).forEach(el => el.onclick = () => { PACKMODE = el.dataset.pm; Q=''; OPEN={}; draw(); });
+  Array.from(document.querySelectorAll('[data-pf]')).forEach(el => el.onclick = () => { PACKF = el.dataset.pf; OPEN={}; draw(); });
+  Array.from(document.querySelectorAll('[data-ck]')).forEach(el => el.onclick = () => { const k='c:'+el.dataset.ck; OPEN[k]=!OPEN[k]; draw(); });
+  Array.from(document.querySelectorAll('[data-ik]')).forEach(el => el.onclick = () => { const k='i:'+el.dataset.ik; OPEN[k]=!OPEN[k]; draw(); });
+  Array.from(document.querySelectorAll('[data-oc]')).forEach(el => el.onclick = (ev) => { ev.stopPropagation(); openCustomer(el.dataset.oc); });
+  Array.from(document.querySelectorAll('[data-cpk]')).forEach(el => el.onclick = (ev) => {
+    ev.stopPropagation();
+    const c = (DATA.packCust || []).filter(x => x.key === el.dataset.cpk)[0];
+    if(!c) return;
+    const r = c.items.filter(i => isReady(i.st)), w = c.items.filter(i => !isReady(i.st));
+    const t = '📦 ' + c.name + '　可包 ' + c.ready + ' / ' + c.total + ' 件\n'
+      + r.map(i => '☐ ' + i.n + (i.s ? '（' + i.s + '）' : '') + ' ×' + i.q).join('\n')
+      + (w.length ? '\n\n⏳ 還沒到：\n' + w.map(i => '・' + i.n + (i.s ? '（' + i.s + '）' : '') + ' ×' + i.q + '（' + i.st + '）').join('\n') : '');
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
+      .then(()=>{ el.textContent = '✅ 已複製'; setTimeout(()=>{ el.textContent='📋 複製包貨清單'; },1600); })
+      .catch(()=>{ el.textContent = '複製失敗'; });
+  });
   Array.from(document.querySelectorAll('[data-c]')).forEach(el =>
     el.onclick = () => openCustomer(el.dataset.c));
   if($('back')) $('back').onclick = () => { DETAIL = null; draw(); };
