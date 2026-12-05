@@ -136,8 +136,34 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 //    原本直接 res.json()，遇到 404 拿到的是 HTML，只會丟出看不懂的解析錯誤。
 //    改成：先讀純文字 → 失敗自動重試 2 次 → 真的不行才回報「看得懂的原因」。
 const API_TIMEOUT_MS = 15000;   // 單次請求上限；超過就放棄這一次，不讓客人對著轉圈乾等
+
+/* 🔴 2026/12/05 G2：每一次呼叫都附上 LIFF 的 idToken（LINE 簽過章的身分證明）。
+   以前只送純文字 userId，伺服器分不出是不是本人 —— 拿到別人的 userId 就能看他的訂單。
+   GAS 的 custIdGate_ 會拿 idToken 去 LINE 驗，驗過就用 LINE 說的 userId 蓋掉我們送的。
+   idToken 會過期（LIFF 不會自己換新的）→ 快過期就先重新登入換一張；有防無限迴圈。 */
+function idToken(){
+  try{ return (window.liff && liff.getIDToken && liff.getIDToken()) || ''; }catch(e){ return ''; }
+}
+function idTokenSoonExpired(){
+  try{
+    const d = liff.getDecodedIDToken && liff.getDecodedIDToken();
+    return !!(d && d.exp && d.exp * 1000 < Date.now() + 60000);
+  }catch(e){ return false; }
+}
+function reloginOnce(){
+  // 同一分鐘內只換一次，避免手機時間不準時一直重登
+  try{
+    const last = Number(sessionStorage.getItem('cj_relogin') || 0);
+    if(Date.now() - last < 60000) return false;
+    sessionStorage.setItem('cj_relogin', String(Date.now()));
+  }catch(e){}
+  try{ liff.logout(); }catch(e){}            // 🔴 少了這行，login 會把舊的 token 再給一次
+  liff.login({ redirectUri: location.href });
+  return true;
+}
 async function callGAS(action, payload={}, _retry=0){
   STAGE = 'api:' + action + (_retry ? '(重試' + _retry + ')' : '');
+  if(MODE === 'line' && !_retry && idTokenSoonExpired() && reloginOnce()) return new Promise(() => {});   // 頁面會跳轉
   if(_retry) loading('連線不太順，重試中…（' + _retry + '/2）');
 
   // 逾時（卡住）只重試 1 次，因為那代表伺服器忙、再等下去只是倍數放大等待；
@@ -155,7 +181,7 @@ async function callGAS(action, payload={}, _retry=0){
     res = await fetch(GAS_URL, {
       method:'POST',
       headers:{ 'Content-Type':'text/plain;charset=utf-8' },
-      body: JSON.stringify({ api:true, action, ...payload }),
+      body: JSON.stringify({ api:true, action, idToken: idToken(), ...payload }),
       signal: ctrl ? ctrl.signal : undefined
     });
   }catch(e){
@@ -177,7 +203,12 @@ async function callGAS(action, payload={}, _retry=0){
   try{ json = JSON.parse(text); }
   catch(e){ return again('回應格式異常：' + String(text).replace(/<[^>]*>/g, ' ').trim().slice(0, 60)); }
 
-  if(!json || json.success === false) throw new Error((json && json.error) || 'API error');
+  if(!json || json.success === false){
+    const err = (json && json.error) || 'API error';
+    // 伺服器說身分證明過期 → 換一張再來（頁面會跳轉回來）
+    if(/IdToken expired/i.test(err) && window.liff && reloginOnce()) return new Promise(() => {});
+    throw new Error(/IdToken expired/i.test(err) ? '登入過期了，請關掉這頁、從官方 LINE 重新打開 🙏' : err);
+  }
   return json.data;
 }
 
