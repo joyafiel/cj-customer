@@ -102,6 +102,15 @@ pre.rc{ white-space:pre-wrap; word-break:break-all; font:inherit; font-size:11px
 .fitem .fa.in{ color:#2E8B45; } .fitem .fa.out{ color:#A8403F; }
 .ftag{ font-size:9px; font-weight:800; padding:1px 5px; border-radius:5px;
        background:var(--cream); color:var(--muted); margin-right:5px; }
+/* 一鍵改備貨中：確認視窗 */
+.mpbg{ position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.35); display:flex; align-items:flex-end; justify-content:center; }
+.mpbox{ background:#fff; width:100%; max-width:520px; border-radius:18px 18px 0 0; padding:16px 14px calc(14px + env(safe-area-inset-bottom,0px));
+        max-height:85vh; display:flex; flex-direction:column; }
+.mplist{ overflow:auto; flex:1; margin:10px 0; border:1px solid var(--line); border-radius:12px; }
+.mpit{ display:flex; gap:9px; align-items:flex-start; padding:8px 10px; border-bottom:1px solid var(--line); font-size:12px; cursor:pointer; }
+.mpit:last-child{ border-bottom:0; }
+.mpit input{ margin-top:2px; width:17px; height:17px; accent-color:var(--brand); }
+.mpit.off{ color:#bbb; }
 </style>
 </head>
 <body>
@@ -112,6 +121,7 @@ pre.rc{ white-space:pre-wrap; word-break:break-all; font:inherit; font-size:11px
 </header>
 <div class="tabs" id="tabs"></div>
 <main id="main"><div class="spin"></div></main>
+<div id="mp"></div>
 
 <script>
 /* ============================================================
@@ -149,6 +159,8 @@ let DATA = null;         // getStaffAll 的結果
 let TAB = 'todo', Q = '', PICKED = null, DETAIL = null, ONLY_GHOST = false;
 // 可包貨：依客人（預設）／依商品；依客人的篩選：全到齊／到貨過半（預設）／全部
 let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
+// 一鍵改備貨中：{ key, name, to, busy, err, items, sel:{id:1}, noId, already, done }
+let MP = null;
 
 /* 記帳分頁。FUND 是伺服器回來的 { total, count, rows, cats, sheetName }。
    🔴 類別清單**不在這裡寫第二份** —— 跟 cj_資金往來.gs 拿，全系統只有一個定義。 */
@@ -347,6 +359,7 @@ function packCustView(){
     + (f.length ? f.map(c => {
         const pct = Math.round(c.ready / c.total * 100), gap = gapOf[c.key] || 0, open = OPEN['c:' + c.key];
         const readyItems = c.items.filter(i => isReady(i.st)), waitItems = c.items.filter(i => !isReady(i.st) && !isDone(i.st));
+        const nArr = c.items.filter(i => i.st === '已抵台').reduce((s,i)=>s+i.q,0), nPrep = c.items.filter(i => i.st === '備貨中').reduce((s,i)=>s+i.q,0);
         const line = i => '<div class="fx" style="margin-top:5px;font-size:11.5px;align-items:baseline">'
           + '<span style="flex:1' + (isReady(i.st) ? '' : ';color:#aaa') + '">' + esc(i.n) + (i.s ? '（' + esc(i.s) + '）' : '')
           + (i.q > 1 ? ' <b>×' + i.q + '</b>' : '') + '</span><span class="chip ' + CHIP(i.st) + '">' + esc(i.st) + '</span></div>';
@@ -366,6 +379,8 @@ function packCustView(){
                 + '<button class="btn" style="flex:1 1 100%;padding:9px" data-cmsg="' + esc(c.key) + '">💬 複製給客人（貨況＋問先寄還是等齊）</button>'
                 + '<button class="btn ghost" style="flex:1;padding:8px" data-cpk="' + esc(c.key) + '">📋 複製包貨清單</button>'
                 + '<button class="btn ghost" style="flex:1;padding:8px" data-oc="' + esc(c.key) + '">看訂單／對帳單</button></div>'
+                + (nArr ? '<button class="btn" style="margin-top:6px;padding:9px;background:#4C9A6A" data-mp="' + esc(c.key) + '" data-to="備貨中">📦 開始包：改成「備貨中」（' + nArr + ' 件）</button>' : '')
+                + (nPrep ? '<button class="mini" style="border-color:var(--line);color:var(--muted)" data-mp="' + esc(c.key) + '" data-to="已抵台">↩ 包錯了：改回「已抵台」（目前備貨中 ' + nPrep + ' 件）</button>' : '')
               + '</div>'
               : '')
           + '</div>';
@@ -755,6 +770,11 @@ function draw(){
       .then(()=>{ el.textContent = '✅ 已複製'; setTimeout(()=>{ el.textContent='📋 複製包貨清單'; },1600); })
       .catch(()=>{ el.textContent = '複製失敗'; });
   });
+  Array.from(document.querySelectorAll('[data-mp]')).forEach(el => el.onclick = (ev) => {
+    ev.stopPropagation();
+    const c = (DATA.packCust || []).filter(x => x.key === el.dataset.mp)[0];
+    mpOpen(el.dataset.mp, c ? c.name : el.dataset.mp, el.dataset.to);
+  });
   Array.from(document.querySelectorAll('[data-c]')).forEach(el =>
     el.onclick = () => openCustomer(el.dataset.c));
   if($('back')) $('back').onclick = () => { DETAIL = null; draw(); };
@@ -764,6 +784,74 @@ function draw(){
       .then(()=>{ $('cp').textContent = '✅ 已複製'; setTimeout(()=>{ $('cp').textContent='📋 複製對帳單'; },1800); })
       .catch(()=>{ $('cp').textContent = '複製失敗 —— 長按上面的文字手動選取'; });
   };
+}
+
+/* ── 一鍵改備貨中 ─────────────────────────────
+   兩段式：先 dry 拿清單（伺服器算，不是前端猜）→ 勾選 → 確認才寫。
+   伺服器寫之前會用明細ID 再驗一次「還是這位客人的、狀態還是 from」，所以預覽後別人先改過也不會寫錯。 */
+async function mpOpen(key, name, to){
+  MP = { key, name, to, busy: true, err: '', items: [], sel: {}, noId: 0, already: 0, done: null };
+  mpDraw();
+  try{
+    const r = await callGAS('staffMarkPacking', { cust: key, to, dry: true });
+    MP.busy = false; MP.items = r.items || []; MP.noId = r.noId || 0; MP.already = r.already || 0;
+    if(r.name) MP.name = r.name;
+    MP.items.forEach(i => { MP.sel[i.id] = 1; });
+  }catch(e){ MP.busy = false; MP.err = (e && e.message) || String(e); }
+  mpDraw();
+}
+async function mpGo(){
+  const ids = Object.keys(MP.sel).filter(k => MP.sel[k]);
+  if(!ids.length) return;
+  MP.busy = true; MP.err = ''; mpDraw();
+  try{
+    const r = await callGAS('staffMarkPacking', { cust: MP.key, to: MP.to, dry: false, ids });
+    MP.busy = false; MP.done = r; mpDraw();
+    try{ DATA = await callGAS('getStaffAll', {}); draw(); }catch(e){}
+  }catch(e){
+    MP.busy = false;
+    MP.err = ((e && e.message) || String(e)) + '\n不確定有沒有改到的話，關掉再按一次就好 —— 已經改過的不會重複寫。';
+    mpDraw();
+  }
+}
+function mpDraw(){
+  const box = $('mp');
+  if(!MP){ box.innerHTML = ''; return; }
+  const from = MP.to === '備貨中' ? '已抵台' : '備貨中';
+  const nSel = MP.items.filter(i => MP.sel[i.id]).reduce((s,i)=>s+i.q,0);
+  let body;
+  if(MP.done){
+    const d = MP.done;
+    body = '<div class="sum" style="margin:12px 0;background:#E9F7EC;color:#2E8B45;border-color:#cfe9d6">✅ 改好了：' + d.changed.length + ' 項 → 「' + esc(d.to) + '」'
+      + (d.skipped.length ? '<br><span style="color:#C8741A">⚠️ ' + d.skipped.length + ' 項沒改（狀態已經被別人改過，或不是這位客人的）</span>' : '') + '</div>'
+      + (d.to === '備貨中' ? '<div class="m" style="margin-bottom:10px">客人查單會看到「整理包裝中」。</div>' : '')
+      + '<button class="btn" id="mpX">關閉</button>';
+  }else if(MP.busy){
+    body = '<div class="spin"></div>';
+  }else{
+    body = (MP.err ? '<div class="warn" style="white-space:pre-wrap;margin-top:10px">' + esc(MP.err) + '</div>' : '')
+      + (MP.items.length
+          ? '<div class="m" style="margin-top:8px">目前「' + from + '」的商品，取消勾選的不會改：</div>'
+            + '<div class="mplist">' + MP.items.map(i =>
+                '<label class="mpit' + (MP.sel[i.id] ? '' : ' off') + '"><input type="checkbox" data-mpi="' + esc(i.id) + '"' + (MP.sel[i.id] ? ' checked' : '') + '>'
+                + '<span style="flex:1">' + esc(i.n) + (i.s ? '（' + esc(i.s) + '）' : '') + (i.q > 1 ? ' <b>×' + i.q + '</b>' : '')
+                + '<br><span style="font-size:10px;color:var(--muted)">' + esc(i.o) + '</span></span></label>').join('') + '</div>'
+          : (MP.err ? '' : '<div class="empty" style="padding:20px">沒有「' + from + '」的商品可以改</div>'))
+      + ((MP.already || MP.noId) ? '<div class="m" style="margin-bottom:8px">'
+          + (MP.already ? '<span>已經是「' + esc(MP.to) + '」：' + MP.already + ' 項</span>' : '')
+          + (MP.noId ? '<span style="color:#A8403F">⚠️ ' + MP.noId + ' 項沒有明細ID，請到 ERP 一件一件改</span>' : '') + '</div>' : '')
+      + (MP.items.length ? '<button class="btn" id="mpGo"' + (nSel ? '' : ' disabled style="opacity:.4"') + '>確認改成「' + esc(MP.to) + '」（' + nSel + ' 件）</button>' : '')
+      + '<button class="btn ghost" id="mpX" style="margin-top:8px">取消</button>';
+  }
+  box.innerHTML = '<div class="mpbg" id="mpBg"><div class="mpbox" onclick="event.stopPropagation()">'
+    + '<div class="n" style="font-size:14px">' + (MP.to === '備貨中' ? '📦 開始包' : '↩ 改回已抵台') + '</div>'
+    + '<div class="m">' + esc(MP.name) + '　' + esc(from) + ' → ' + esc(MP.to) + '</div>'
+    + body + '</div></div>';
+  const close = () => { if(MP && MP.busy) return; MP = null; mpDraw(); };
+  $('mpBg').onclick = close;
+  if($('mpX')) $('mpX').onclick = close;
+  if($('mpGo')) $('mpGo').onclick = mpGo;
+  Array.from(box.querySelectorAll('[data-mpi]')).forEach(el => el.onchange = () => { MP.sel[el.dataset.mpi] = el.checked ? 1 : 0; mpDraw(); });
 }
 
 async function openCustomer(key){
