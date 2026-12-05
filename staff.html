@@ -254,6 +254,72 @@ function listView(arr, unit){
  *  依商品：點開看是哪幾位客人在等這個商品、各幾件。
  */
 const isReady = st => st === '已抵台' || st === '備貨中';
+const isDone = st => st === '已出貨' || st === '斷貨';   // 不算可包、也不算還沒到（只出現在給客人的文字）
+
+/* ── 💬 給客人的貨況文字 ──────────────────────────────
+ * 🔴 照抄 cj-studio-admin/src/itemProgress 的 progressTextForCustomer ＋ customerClosing，
+ *    客人收到的字要跟 ERP「複製給客人」一模一樣。改那邊就要改這裡（2026/12/05 對照測過一字不差）。
+ */
+const CP_HINT = { '待下訂':'還沒下單採購','已下訂':'已向供應商下單','已集運':'在集運途中','已抵台':'已到台灣','備貨中':'整理包裝中','已出貨':'已寄出','斷貨':'買不到，不計入金額' };
+const CP_ORDER = ['已出貨','已抵台','備貨中','已集運','已下訂','待下訂','斷貨'];
+const CP_ICON = { '已出貨':'🚚','備貨中':'📦','已抵台':'🏠','已集運':'✈️','已下訂':'🛒','待下訂':'⏳','斷貨':'❌' };
+const CP_FLAG = { 日本:'🇯🇵',韓國:'🇰🇷',香港:'🇭🇰',澳門:'🇲🇴',美國:'🇺🇸',中國:'🇨🇳',台灣:'🇹🇼',泰國:'🇹🇭',新加坡:'🇸🇬',馬來西亞:'🇲🇾',越南:'🇻🇳',印尼:'🇮🇩',菲律賓:'🇵🇭',英國:'🇬🇧',法國:'🇫🇷',德國:'🇩🇪',義大利:'🇮🇹',西班牙:'🇪🇸',荷蘭:'🇳🇱',瑞士:'🇨🇭',瑞典:'🇸🇪',丹麥:'🇩🇰',澳洲:'🇦🇺',加拿大:'🇨🇦',紐西蘭:'🇳🇿' };
+const CP_STAGES = ['待下訂','已下訂','已集運','已抵台','備貨中','已出貨'];
+function cpSplitRegion(name){
+  const i = name.indexOf('｜');
+  if(i > 0){ const r = name.slice(0, i).trim(); if(CP_FLAG[r]) return { flag: CP_FLAG[r], short: name.slice(i + 1).trim() || name }; }
+  return { flag: '🛍', short: name };
+}
+function cpClosing(rows){
+  const n = (sts) => rows.filter(r => sts.indexOf(r.stage) !== -1).reduce((s, r) => s + r.qty, 0);
+  const here = n(['已抵台','備貨中']), onTheWay = n(['待下訂','已下訂','已集運']);
+  if(here > 0 && onTheWay > 0) return ['已到台 ' + here + ' 件、還有 ' + onTheWay + ' 件在路上', '想先把到的寄出，還是等全部到齊一起寄呢？ 🙏'];
+  if(here > 0) return ['全部都到齊了 🎉 會盡快幫您安排寄出～'];
+  return ['有新進度會再更新給您 🫶'];
+}
+function customerProgressText(items, title){
+  const rows = (items || []).map(it => {
+    const st = it.st === '斷貨' ? '斷貨' : (CP_STAGES.indexOf(it.st) === -1 ? '待下訂' : it.st);
+    return { name: String(it.n || '').trim() || '(未命名商品)', spec: String(it.s || '').trim(), stage: st, qty: Number(it.q) || 1 };
+  });
+  const byStage = {};
+  rows.forEach(r => { (byStage[r.stage] = byStage[r.stage] || []).push(r); });
+  const groupByName = (list) => {
+    const order = [], map = {};
+    list.forEach(r => {
+      if(!map[r.name]){ map[r.name] = { name: r.name, total: 0, specOrder: [], specs: {} }; order.push(r.name); }
+      const P = map[r.name]; P.total += r.qty;
+      if(P.specs[r.spec] === undefined){ P.specs[r.spec] = 0; P.specOrder.push(r.spec); }
+      P.specs[r.spec] += r.qty;
+    });
+    return order.map(n => map[n]);
+  };
+  const out = [];
+  if(title) out.push(String(title));
+  const grand = rows.filter(r => r.stage !== '斷貨').reduce((s, r) => s + r.qty, 0);
+  out.push('貨況更新 📦 共 ' + grand + ' 件');
+  CP_ORDER.forEach(st => {
+    const list = byStage[st];
+    if(!list || !list.length) return;
+    const n = list.reduce((s, r) => s + r.qty, 0);
+    out.push(''); out.push('━━━━━━━━━');
+    out.push((CP_ICON[st] || '') + ' ' + st + ' ' + n + ' 件（' + (CP_HINT[st] || '') + '）');
+    groupByName(list).forEach(P => {
+      const f = cpSplitRegion(P.name);
+      if(P.specOrder.length === 1){
+        const sp = P.specOrder[0];
+        out.push(f.flag + ' ' + f.short + (sp ? '・' + sp : '') + ' ×' + P.specs[sp]);
+      } else {
+        out.push(f.flag + ' ' + f.short + ' ×' + P.total);
+        const named = P.specOrder.filter(x => x), blank = P.specOrder.filter(x => !x);
+        named.concat(blank).forEach(sp => out.push(' ・' + (sp || '（另一款）') + ' ×' + P.specs[sp]));
+      }
+    });
+  });
+  out.push(''); out.push('━━━━━━━━━');
+  out.push.apply(out, cpClosing(rows));
+  return out.join('\n');
+}
 function packView(){
   if(!DATA.packCust) return listView(DATA.pack, '件');   // 後端還是舊版 → 退回原本的清單
   const sw = '<div style="display:flex;gap:6px;margin-bottom:10px">'
@@ -280,7 +346,7 @@ function packCustView(){
     + '<div class="sum">' + f.length + ' 位客人・可包 ' + nReady + ' 件</div>'
     + (f.length ? f.map(c => {
         const pct = Math.round(c.ready / c.total * 100), gap = gapOf[c.key] || 0, open = OPEN['c:' + c.key];
-        const readyItems = c.items.filter(i => isReady(i.st)), waitItems = c.items.filter(i => !isReady(i.st));
+        const readyItems = c.items.filter(i => isReady(i.st)), waitItems = c.items.filter(i => !isReady(i.st) && !isDone(i.st));
         const line = i => '<div class="fx" style="margin-top:5px;font-size:11.5px;align-items:baseline">'
           + '<span style="flex:1' + (isReady(i.st) ? '' : ';color:#aaa') + '">' + esc(i.n) + (i.s ? '（' + esc(i.s) + '）' : '')
           + (i.q > 1 ? ' <b>×' + i.q + '</b>' : '') + '</span><span class="chip ' + CHIP(i.st) + '">' + esc(i.st) + '</span></div>';
@@ -296,7 +362,8 @@ function packCustView(){
                 + '<div class="m" style="margin-top:4px"><b>✅ 可以包（' + readyItems.reduce((s,i)=>s+i.q,0) + ' 件）</b></div>'
                 + readyItems.map(line).join('')
                 + (waitItems.length ? '<div class="m" style="margin-top:8px"><b>⏳ 還沒到（' + waitItems.reduce((s,i)=>s+i.q,0) + ' 件）</b></div>' + waitItems.map(line).join('') : '')
-                + '<div style="display:flex;gap:6px;margin-top:10px">'
+                + '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">'
+                + '<button class="btn" style="flex:1 1 100%;padding:9px" data-cmsg="' + esc(c.key) + '">💬 複製給客人（貨況＋問先寄還是等齊）</button>'
                 + '<button class="btn ghost" style="flex:1;padding:8px" data-cpk="' + esc(c.key) + '">📋 複製包貨清單</button>'
                 + '<button class="btn ghost" style="flex:1;padding:8px" data-oc="' + esc(c.key) + '">看訂單／對帳單</button></div>'
               + '</div>'
@@ -667,11 +734,20 @@ function draw(){
   Array.from(document.querySelectorAll('[data-ck]')).forEach(el => el.onclick = () => { const k='c:'+el.dataset.ck; OPEN[k]=!OPEN[k]; draw(); });
   Array.from(document.querySelectorAll('[data-ik]')).forEach(el => el.onclick = () => { const k='i:'+el.dataset.ik; OPEN[k]=!OPEN[k]; draw(); });
   Array.from(document.querySelectorAll('[data-oc]')).forEach(el => el.onclick = (ev) => { ev.stopPropagation(); openCustomer(el.dataset.oc); });
+  Array.from(document.querySelectorAll('[data-cmsg]')).forEach(el => el.onclick = (ev) => {
+    ev.stopPropagation();
+    const c = (DATA.packCust || []).filter(x => x.key === el.dataset.cmsg)[0];
+    if(!c) return;
+    const t = customerProgressText(c.items, c.name);
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
+      .then(()=>{ el.textContent = '✅ 已複製，貼到 LINE 給客人'; setTimeout(()=>{ el.textContent='💬 複製給客人（貨況＋問先寄還是等齊）'; },1800); })
+      .catch(()=>{ el.textContent = '複製失敗'; });
+  });
   Array.from(document.querySelectorAll('[data-cpk]')).forEach(el => el.onclick = (ev) => {
     ev.stopPropagation();
     const c = (DATA.packCust || []).filter(x => x.key === el.dataset.cpk)[0];
     if(!c) return;
-    const r = c.items.filter(i => isReady(i.st)), w = c.items.filter(i => !isReady(i.st));
+    const r = c.items.filter(i => isReady(i.st)), w = c.items.filter(i => !isReady(i.st) && !isDone(i.st));
     const t = '📦 ' + c.name + '　可包 ' + c.ready + ' / ' + c.total + ' 件\n'
       + r.map(i => '☐ ' + i.n + (i.s ? '（' + i.s + '）' : '') + ' ×' + i.q).join('\n')
       + (w.length ? '\n\n⏳ 還沒到：\n' + w.map(i => '・' + i.n + (i.s ? '（' + i.s + '）' : '') + ' ×' + i.q + '（' + i.st + '）').join('\n') : '');
