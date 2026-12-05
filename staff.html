@@ -166,6 +166,13 @@ let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
 let MP = null;
 // 待收款「已追」：{ key:{date,note,who} }，跟 ERP 催收中心共用（試算表 _催收追蹤）。null＝還沒載
 let CHASE = null, CHASE_BUSY = '';
+// 待叫件：哪些商品有現貨 { 'SKU||規格': 個數 }。null＝還沒載。叫貨前先看，避免多買一次（Joya 12/05）
+let STOCK = null;
+async function loadStock(){
+  try{ const r = await callGAS('staffStockList', {}); STOCK = {}; (r.items || []).forEach(x => { STOCK[x.sku + '||' + (x.spec || '')] = x.qty; }); }
+  catch(e){ STOCK = {}; }
+  if(TAB === 'todo') draw();
+}
 
 /* 記帳分頁。FUND 是伺服器回來的 { total, count, rows, cats, sheetName }。
    🔴 類別清單**不在這裡寫第二份** —— 跟 cj_資金往來.gs 拿，全系統只有一個定義。 */
@@ -227,7 +234,8 @@ function drawTabs(){
     });
 }
 
-function listView(arr, unit){
+function listView(arr, unit, withStock){
+  if(withStock && STOCK === null){ STOCK = {}; loadStock(); }
   const q = Q.trim();
   let f = q ? arr.filter(x => (x.name + x.spec + x.sku).indexOf(q) !== -1) : arr;
 
@@ -259,7 +267,13 @@ function listView(arr, unit){
         + '<div class="m"><span>' + esc(x.sku) + '</span>'
         + (x.customers
             ? '<span>' + x.customers + ' 位客人</span>'
-            : '<span class="chip c-ghost">🔴 沒有客人，先別叫</span>') + '</div></div>'
+            : '<span class="chip c-ghost">🔴 沒有客人，先別叫</span>') + '</div>'
+        + (withStock && STOCK && STOCK[x.sku + '||' + (x.spec || '')]
+            ? (function(){ const st = STOCK[x.sku + '||' + (x.spec || '')], need = Math.max(0, x.qty - st);
+                return '<div style="margin-top:5px"><span class="chip c-ok">📦 現貨 ' + st + ' 個</span> '
+                  + '<span style="font-size:10.5px;color:#2E8B45;font-weight:700">' + (need ? '先用現貨，只要再叫 ' + need + ' 件' : '現貨就夠，不用叫') + '</span></div>'; })()
+            : '')
+        + '</div>'
         + '<div class="qty">' + x.qty + ' ' + unit + '</div>'
         + '</div></div>').join('')
       : '<div class="empty">沒有符合的商品</div>');
@@ -762,7 +776,7 @@ function draw(){
   if(!DATA){ $('main').innerHTML = '<div class="spin"></div>'; return; }
   $('asof').textContent = '更新於 ' + DATA.asOf;
   $('main').innerHTML =
-      TAB === 'todo' ? listView(DATA.todo, '件')
+      TAB === 'todo' ? listView(DATA.todo, '件', true)
     : TAB === 'pack' ? packView()
     : TAB === 'cust' ? (DETAIL ? custDetail() : custList())
     : TAB === 'fund' ? fundView()
