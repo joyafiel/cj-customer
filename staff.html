@@ -125,6 +125,7 @@ pre.rc{ white-space:pre-wrap; word-break:break-all; font:inherit; font-size:11px
 <div class="tabs" id="tabs"></div>
 <main id="main"><div class="spin"></div></main>
 <div id="mp"></div>
+<div id="toast" style="position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:60;max-width:92vw;display:none;padding:10px 14px;border-radius:12px;font-size:13px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.18);white-space:pre-wrap"></div>
 
 <script>
 /* ============================================================
@@ -835,9 +836,44 @@ function draw(){
 }
 
 /* ── 一鍵改備貨中 ─────────────────────────────
-   兩段式：先 dry 拿清單（伺服器算，不是前端猜）→ 勾選 → 確認才寫。
-   伺服器寫之前會用明細ID 再驗一次「還是這位客人的、狀態還是 from」，所以預覽後別人先改過也不會寫錯。 */
+   🔴 2026/12/07 改成背景處理（以前預覽、寫入各等一次 GAS，每按一次 10 秒以上）：
+   ・預覽：頁面上已經有這位客人的商品（DATA.packCust）而且帶明細ID → 直接本機算，秒開；
+           舊版後端沒帶明細ID → 退回問伺服器（等一次）
+   ・寫入：按確認就關視窗、畫面先變、背景寫；寫完再整頁重抓一次。
+   安全不變：伺服器寫之前仍用明細ID 再驗「是這位客人的未出貨訂單、狀態還是 from」，不符的跳過並回報。
+   按錯了：同一張卡的「↩ 改回已抵台」就是復原。 */
+let TOAST_T = null;
+function toast(msg, kind){
+  const t = $('toast'); if(!t) return;
+  t.textContent = msg;
+  t.style.background = kind === 'err' ? '#FBEAEA' : kind === 'warn' ? '#FFF4E5' : '#E9F7EC';
+  t.style.color = kind === 'err' ? '#A8403F' : kind === 'warn' ? '#C8741A' : '#2E8B45';
+  t.style.display = 'block';
+  clearTimeout(TOAST_T); TOAST_T = setTimeout(() => { t.style.display = 'none'; }, kind === 'err' ? 8000 : 4000);
+}
+function mpLocal(key, to){
+  const c = (DATA && DATA.packCust || []).filter(x => x.key === key)[0];
+  if(!c || !(c.items || []).length) return null;
+  if(c.items.some(i => !i.id || !i.o)) return null;   // 後端沒帶明細ID／單號 → 不能本機算
+  const from = to === '備貨中' ? '已抵台' : '備貨中';
+  const items = c.items.filter(i => i.st === from).map(i => ({ id: i.id, n: i.n, s: i.s || '', q: i.q, o: i.o }));
+  return { items, already: c.items.filter(i => i.st === to).length, noId: 0 };
+}
+function mpSetLocal(key, ids, st){
+  const set = {}; ids.forEach(id => { set[id] = 1; });
+  (DATA && DATA.packCust || []).forEach(c => {
+    if(c.key !== key) return;
+    (c.items || []).forEach(i => { if(set[i.id]) i.st = st; });
+    // 已抵台 ↔ 備貨中 都算「可包」，ready 數不用動
+  });
+}
 async function mpOpen(key, name, to){
+  const loc = mpLocal(key, to);
+  if(loc){
+    MP = { key, name, to, busy: false, err: '', items: loc.items, sel: {}, noId: 0, already: loc.already, done: null };
+    MP.items.forEach(i => { MP.sel[i.id] = 1; });
+    mpDraw(); return;
+  }
   MP = { key, name, to, busy: true, err: '', items: [], sel: {}, noId: 0, already: 0, done: null };
   mpDraw();
   try{
@@ -848,19 +884,34 @@ async function mpOpen(key, name, to){
   }catch(e){ MP.busy = false; MP.err = (e && e.message) || String(e); }
   mpDraw();
 }
-async function mpGo(){
-  const ids = Object.keys(MP.sel).filter(k => MP.sel[k]);
+function mpGo(){
+  const m = MP; if(!m) return;
+  const ids = Object.keys(m.sel).filter(k => m.sel[k]);
   if(!ids.length) return;
-  MP.busy = true; MP.err = ''; mpDraw();
-  try{
-    const r = await callGAS('staffMarkPacking', { cust: MP.key, to: MP.to, dry: false, ids });
-    MP.busy = false; MP.done = r; mpDraw();
-    try{ DATA = await callGAS('getStaffAll', {}); draw(); }catch(e){}
-  }catch(e){
-    MP.busy = false;
-    MP.err = ((e && e.message) || String(e)) + '\n不確定有沒有改到的話，關掉再按一次就好 —— 已經改過的不會重複寫。';
-    mpDraw();
-  }
+  const from = m.to === '備貨中' ? '已抵台' : '備貨中';
+  const label = String(m.name || m.key).replace(/\s*\(ID[^)]*\)\s*/i, '') || m.key;
+  MP = null; mpDraw();
+  mpSetLocal(m.key, ids, m.to); draw();   // 畫面先變
+  toast('⏳ ' + label + '：' + ids.length + ' 項改成「' + m.to + '」，背景寫入中…');
+  callGAS('staffMarkPacking', { cust: m.key, to: m.to, dry: false, ids })
+    .then(r => {
+      const ok = {}; (r.changed || []).forEach(id => { ok[id] = 1; });
+      const bad = ids.filter(id => !ok[id]);
+      if(bad.length){
+        mpSetLocal(m.key, bad, from);
+        toast('⚠️ ' + label + '：' + (ids.length - bad.length) + ' 項已改，' + bad.length + ' 項沒改（狀態已被改過，或不是這位客人的）', 'warn');
+      }else{
+        toast('✅ ' + label + '：' + ids.length + ' 項已改成「' + m.to + '」' + (m.to === '備貨中' ? '\n客人查單會看到「整理包裝中」' : ''));
+      }
+    })
+    .catch(e => {
+      mpSetLocal(m.key, ids, from);
+      toast('❌ ' + label + ' 沒改成功（' + ((e && e.message) || e) + '）\n畫面已改回，再按一次就好，已改過的不會重寫', 'err');
+    })
+    .finally(async () => {
+      draw();
+      try{ DATA = await callGAS('getStaffAll', {}); draw(); }catch(e){}
+    });
 }
 function mpDraw(){
   const box = $('mp');
