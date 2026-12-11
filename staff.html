@@ -384,7 +384,8 @@ function packCustView(){
           + '<span style="flex:1' + (isReady(i.st) ? '' : ';color:#aaa') + '">' + esc(i.n) + (i.s ? '（' + esc(i.s) + '）' : '')
           + (i.q > 1 ? ' <b>×' + i.q + '</b>' : '') + '</span><span class="chip ' + CHIP(i.st) + '">' + esc(i.st) + '</span></div>';
         return '<div class="row tap" data-ck="' + esc(c.key) + '"><div class="fx">'
-          + '<div><div class="n">' + esc(c.name) + '</div>'
+          + '<div><div class="n" style="user-select:text;-webkit-user-select:text">' + esc(c.name)
+          +   ' <span data-cname="' + esc(c.key) + '" style="display:inline-block;font-size:11px;font-weight:700;color:var(--brand);border:1px solid var(--line);border-radius:8px;padding:1px 7px;margin-left:4px;vertical-align:2px;cursor:pointer">📋 名字</span></div>'
           + '<div class="m"><span>可包 <b>' + c.ready + '</b> / ' + c.total + ' 件（' + pct + '%）</span><span>' + c.orders.length + ' 張單</span>'
           + (gap > 0 ? '<span style="color:#C8741A;font-weight:700">💰 訂金還缺 ' + nf(gap) + '</span>' : '') + '</div>'
           + '<div style="height:5px;background:var(--line);border-radius:3px;margin-top:6px;overflow:hidden">'
@@ -794,7 +795,19 @@ function draw(){
   // 可包貨：切換看法、篩選、展開、複製
   Array.from(document.querySelectorAll('[data-pm]')).forEach(el => el.onclick = () => { PACKMODE = el.dataset.pm; Q=''; OPEN={}; draw(); });
   Array.from(document.querySelectorAll('[data-pf]')).forEach(el => el.onclick = () => { PACKF = el.dataset.pf; OPEN={}; draw(); });
-  Array.from(document.querySelectorAll('[data-ck]')).forEach(el => el.onclick = () => { const k='c:'+el.dataset.ck; OPEN[k]=!OPEN[k]; draw(); });
+  // 2026/12/11：圈選文字（例如客人名字）時不要展開／收合，不然畫面重畫、圈好的字就不見了
+  Array.from(document.querySelectorAll('[data-ck]')).forEach(el => el.onclick = () => { const sel = window.getSelection && String(window.getSelection() || ''); if(sel.trim()) return; const k='c:'+el.dataset.ck; OPEN[k]=!OPEN[k]; draw(); });
+  // 📋 名字：複製去 LINE 搜尋。名字裡有「(ID:xxx)」就複製 xxx（LINE 上的暱稱），沒有就複製整個名字
+  Array.from(document.querySelectorAll('[data-cname]')).forEach(el => el.onclick = (ev) => {
+    ev.stopPropagation();
+    const c = (DATA.packCust || []).filter(x => x.key === el.dataset.cname)[0];
+    if(!c) return;
+    const m = String(c.name || '').match(/[(（]\s*ID\s*[:：]\s*([^)）]+)[)）]/i);
+    const t = (m ? m[1] : String(c.name || '')).trim();
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
+      .then(()=>{ toast('已複製「' + t + '」，到 LINE 貼上搜尋'); })
+      .catch(()=>{ toast('複製失敗，請長按名字自己圈選'); });
+  });
   Array.from(document.querySelectorAll('[data-ik]')).forEach(el => el.onclick = () => { const k='i:'+el.dataset.ik; OPEN[k]=!OPEN[k]; draw(); });
   Array.from(document.querySelectorAll('[data-oc]')).forEach(el => el.onclick = (ev) => { ev.stopPropagation(); openCustomer(el.dataset.oc); });
   Array.from(document.querySelectorAll('[data-cmsg]')).forEach(el => el.onclick = (ev) => {
