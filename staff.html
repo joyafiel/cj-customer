@@ -797,13 +797,12 @@ function draw(){
   Array.from(document.querySelectorAll('[data-pf]')).forEach(el => el.onclick = () => { PACKF = el.dataset.pf; OPEN={}; draw(); });
   // 2026/12/11：圈選文字（例如客人名字）時不要展開／收合，不然畫面重畫、圈好的字就不見了
   Array.from(document.querySelectorAll('[data-ck]')).forEach(el => el.onclick = () => { const sel = window.getSelection && String(window.getSelection() || ''); if(sel.trim()) return; const k='c:'+el.dataset.ck; OPEN[k]=!OPEN[k]; draw(); });
-  // 📋 名字：複製去 LINE 搜尋。名字裡有「(ID:xxx)」就複製 xxx（LINE 上的暱稱），沒有就複製整個名字
+  // 📋 名字：複製整個名字（含「(ID:xxx)」）去 LINE 搜尋
   Array.from(document.querySelectorAll('[data-cname]')).forEach(el => el.onclick = (ev) => {
     ev.stopPropagation();
     const c = (DATA.packCust || []).filter(x => x.key === el.dataset.cname)[0];
     if(!c) return;
-    const m = String(c.name || '').match(/[(（]\s*ID\s*[:：]\s*([^)）]+)[)）]/i);
-    const t = (m ? m[1] : String(c.name || '')).trim();
+    const t = String(c.name || '').trim();   // 2026/12/13 Joya：整個名字（含 ID）一起複製
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
       .then(()=>{ toast('已複製「' + t + '」，到 LINE 貼上搜尋'); })
       .catch(()=>{ toast('複製失敗，請長按名字自己圈選'); });
