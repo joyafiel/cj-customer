@@ -161,6 +161,7 @@ const nf = (n) => '$' + Number(n || 0).toLocaleString();
 let TOKEN = '';          // LIFF ID Token
 let DATA = null;         // getStaffAll 的結果
 let TAB = 'todo', Q = '', PICKED = null, DETAIL = null, ONLY_GHOST = false;
+let COMPOSING = false;   // 注音／中文選字中：先不重畫（見 draw 裡的搜尋框）
 // 可包貨：依客人（預設）／依商品；依客人的篩選：全到齊／到貨過半（預設）／全部
 let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
 // 一鍵改備貨中：{ key, name, to, busy, err, items, sel:{id:1}, noId, already, done }
@@ -774,6 +775,7 @@ function wireFund(){
 }
 
 function draw(){
+  COMPOSING = false;   // 搜尋框會被換成新的，舊的選字狀態不算數
   drawTabs();
   if(!DATA){ $('main').innerHTML = '<div class="spin"></div>'; return; }
   $('asof').textContent = '更新於 ' + DATA.asOf;
@@ -787,10 +789,18 @@ function draw(){
   if(TAB === 'fund') wireFund();
 
   const q = $('q');
-  if(q) q.oninput = () => {
-    Q = q.value; const p = q.selectionStart; draw();
-    const n2 = $('q'); if(n2){ n2.focus(); try{ n2.setSelectionRange(p,p); }catch(e){} }
-  };
+  if(q){
+    // 2026/12/25 Joya：打注音會變成「ㄩㄩㄣㄣㄔㄔ」——
+    //   每打一個音就整頁重畫、搜尋框被換成新的，注音還在選字就被打斷，直接把注音符號送進去。
+    //   選字中（composition）先不重畫，選完字才搜尋。
+    const apply = () => {
+      Q = q.value; const p = q.selectionStart; draw();
+      const n2 = $('q'); if(n2){ n2.focus(); try{ n2.setSelectionRange(p,p); }catch(e){} }
+    };
+    q.addEventListener('compositionstart', () => { COMPOSING = true; });
+    q.addEventListener('compositionend', () => { COMPOSING = false; apply(); });
+    q.oninput = (e) => { if(COMPOSING || (e && e.isComposing)) return; apply(); };
+  }
   if($('gf')) $('gf').onclick = () => { ONLY_GHOST = !ONLY_GHOST; draw(); };
   // 可包貨：切換看法、篩選、展開、複製
   Array.from(document.querySelectorAll('[data-pm]')).forEach(el => el.onclick = () => { PACKMODE = el.dataset.pm; Q=''; OPEN={}; draw(); });
