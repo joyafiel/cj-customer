@@ -161,7 +161,10 @@ const nf = (n) => '$' + Number(n || 0).toLocaleString();
 let TOKEN = '';          // LIFF ID Token
 let DATA = null;         // getStaffAll 的結果
 let TAB = 'todo', Q = '', PICKED = null, DETAIL = null, ONLY_GHOST = false;
-let COMPOSING = false;   // 注音／中文選字中：先不重畫（見 draw 裡的搜尋框）
+let COMPOSING = false;
+// 2026/12/25 Joya：搜「summer」找不到「Summer(ID:Summer)」→ 搜尋不分大小寫、全形半形、空白
+const nq = (s) => String(s == null ? '' : s).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+const has = (hay, q) => nq(hay).indexOf(nq(q)) !== -1;   // 注音／中文選字中：先不重畫（見 draw 裡的搜尋框）
 // 可包貨：依客人（預設）／依商品；依客人的篩選：全到齊／到貨過半（預設）／全部
 let PACKMODE = 'cust', PACKF = 'half', OPEN = {};
 // 一鍵改備貨中：{ key, name, to, busy, err, items, sel:{id:1}, noId, already, done }
@@ -239,7 +242,7 @@ function drawTabs(){
 function listView(arr, unit, withStock){
   if(withStock && STOCK === null){ STOCK = {}; loadStock(); }
   const q = Q.trim();
-  let f = q ? arr.filter(x => (x.name + x.spec + x.sku).indexOf(q) !== -1) : arr;
+  let f = q ? arr.filter(x => has(x.name + x.spec + x.sku, q)) : arr;
 
   // 🔴 2026/10/24：「0 位客人」＝ 那一列明細的訂單編號在 Order_Management 裡找不到，
   //    或那張單的顧客資訊是空的。不管哪一種，**它背後沒有人在等這個商品**。
@@ -367,7 +370,7 @@ function packCustView(){
   const full = all.filter(c => c.ready >= c.total), half = all.filter(c => c.ready * 2 >= c.total);
   const base = PACKF === 'full' ? full : PACKF === 'half' ? half : all;
   const q = Q.trim();
-  const f = base.filter(c => !q || c.name.indexOf(q) !== -1 || c.key.indexOf(q) !== -1)
+  const f = base.filter(c => !q || has(c.name, q) || has(c.key, q))
     .slice().sort((a,b) => (b.ready>=b.total) - (a.ready>=a.total) || (b.ready/b.total) - (a.ready/a.total) || b.ready - a.ready);
   const gapOf = {}; (DATA.customers||[]).forEach(c => { gapOf[c.key] = c.gap; });
   const chips = '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">'
@@ -412,7 +415,7 @@ function packCustView(){
 
 function packItemView(){
   const arr = DATA.pack || [], q = Q.trim();
-  const f = q ? arr.filter(x => (x.name + x.spec + x.sku).indexOf(q) !== -1) : arr;
+  const f = q ? arr.filter(x => has(x.name + x.spec + x.sku, q)) : arr;
   const n = f.reduce((s,x)=>s+x.qty,0);
   return '<input class="search" id="q" placeholder="搜尋商品或款號…" value="' + esc(Q) + '">'
     + '<div class="sum">' + (q ? '找到 ' : '共 ') + f.length + ' 種 / ' + n + ' 件　（點商品看是誰訂的）</div>'
@@ -436,7 +439,7 @@ const CHIP = (s) => (s === '已抵台' || s === '備貨中') ? 'c-ok'
 
 function custList(){
   const q = Q.trim();
-  const f = (DATA.customers || []).filter(c => !q || c.name.indexOf(q) !== -1 || c.key.indexOf(q) !== -1);
+  const f = (DATA.customers || []).filter(c => !q || has(c.name, q) || has(c.key, q));
   return '<input class="search" id="q" placeholder="搜尋客人…" value="' + esc(Q) + '">'
     + '<div class="sum">' + f.length + ' 位客人有未出貨訂單</div>'
     + (f.length ? f.map(c =>
