@@ -366,11 +366,30 @@ function renderNeedLine(){
   renderMsg('💬', '請從 LINE 開啟', '請透過 LINE 裡的查詢連結登入後查看');
 }
 
+// 🚚 2026/12/29：單號前面有渠道字（全家／郵局／黑貓）→ 開那家的官方查詢頁。
+//    那些頁面不能從網址帶入單號，所以點下去先幫客人「複製單號」，到頁面直接貼上。
+//    沒有渠道字的維持 7-11 賣貨便（舊資料全部是這種）。
+var CARRIERS = [
+  { re:/^(全家)\s*/,       name:'全家', url:'https://www.famiport.com.tw/Web_Famiport/page/process.aspx' },
+  { re:/^(郵局|宅配)\s*/,  name:'郵局', url:'https://postserv.post.gov.tw/pstmail/main_mail.html' },
+  { re:/^(黑貓)\s*/,       name:'黑貓', url:'https://www.t-cat.com.tw/inquire/trace.aspx' }
+];
 function trackChips(trackingNumber){
   const tracks = String(trackingNumber||'').split(/\s*\/\s*/).map(s=>s.trim()).filter(Boolean);
   if(!tracks.length) return '';
-  // ✅ 客人端一律用 buyer 網址；/seller/ 是賣家後台，客人點進去只會看到登入頁
-  return tracks.map(t=>'<a class="track" href="https://myship.7-11.com.tw/buyer/order/detail/'+encodeURIComponent(t)+'?openExternalBrowser=1" target="_blank" rel="noreferrer">🚚 查詢包裹 '+esc(t)+'</a>').join('');
+  return tracks.map(t=>{
+    const c = CARRIERS.find(c=>c.re.test(t));
+    if(c){
+      const no = t.replace(c.re,'').trim();
+      return '<a class="track" href="'+c.url+'" target="_blank" rel="noreferrer" data-copy="'+esc(no)+'" onclick="copyTrack(this)">🚚 '+c.name+' '+esc(no)+'（複製單號並查詢）</a>';
+    }
+    // ✅ 客人端一律用 buyer 網址；/seller/ 是賣家後台，客人點進去只會看到登入頁
+    return '<a class="track" href="https://myship.7-11.com.tw/buyer/order/detail/'+encodeURIComponent(t)+'?openExternalBrowser=1" target="_blank" rel="noreferrer">🚚 查詢包裹 '+esc(t)+'</a>';
+  }).join('');
+}
+function copyTrack(el){
+  const v = el.getAttribute('data-copy') || '';
+  try{ navigator.clipboard.writeText(v).catch(()=>{}); }catch(e){}
 }
 
 function itemBlock(it){
